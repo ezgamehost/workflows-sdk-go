@@ -546,3 +546,14 @@ func TestLakeUnknownPartOutcomeAndPaginationFences(t *testing.T) {
 		})
 	}
 }
+
+func TestLakeEmptyOutputsUseNoParts(t *testing.T) {
+	m := lakeExample(t).Manifests[1]
+	for _, n := range []string{"0", "25"} {
+		p := m.Parts[0]
+		p.Rows = n
+		if _, err := LakeManifestDigest(m.Schema, []LakePart{p}); err == nil {
+			t.Fatalf("accepted %s rows in 3 bytes", n)
+		}
+	}
+}

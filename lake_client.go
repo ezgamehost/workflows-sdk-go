@@ -318,7 +318,7 @@ func (w *LakeWriter) WritePart(ctx context.Context, data []byte, rows int64) (er
 		return w.err
 	}
 	defer func() { w.err = err }()
-	if len(data) == 0 || len(data) > LakeMaxPartBytes || w.next >= LakeMaxParts || rows < 0 || rows > math.MaxInt64-w.rows || w.bytes+int64(len(data)) > w.client.max {
+	if len(data) == 0 || len(data) > LakeMaxPartBytes || w.next >= LakeMaxParts || rows < 1 || rows > 8*int64(len(data)) || rows > math.MaxInt64-w.rows || w.bytes+int64(len(data)) > w.client.max {
 		return errLakeData
 	}
 	part := LakePart{Ordinal: w.next, Bytes: strconv.Itoa(len(data)), Rows: strconv.FormatInt(rows, 10), Digest: lakeSHA(data)}

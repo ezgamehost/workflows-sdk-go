@@ -255,7 +255,7 @@ func lakeSHA(b []byte) string {
 func (p LakePart) counts(i int) (int64, int64, bool) {
 	n, nok := lakeCount(p.Bytes)
 	r, rok := lakeCount(p.Rows)
-	return n, r, nok && rok && n > 0 && n <= LakeMaxPartBytes && i >= 0 && i < LakeMaxParts && p.Ordinal == i && lakeDigest.MatchString(p.Digest)
+	return n, r, nok && rok && n > 0 && n <= LakeMaxPartBytes && r > 0 && r <= n*8 && i >= 0 && i < LakeMaxParts && p.Ordinal == i && lakeDigest.MatchString(p.Digest)
 }
 
 // LakeManifestDigest verifies the ordered metadata and hashes its canonical

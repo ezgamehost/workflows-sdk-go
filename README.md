@@ -271,7 +271,7 @@ copyOrders := workflows.New("copy_orders", func(ctx workflows.Context, in workfl
 })
 ```
 
-Each part is one complete Arrow IPC stream of at most 8 MiB. `Next` checks
+Each part is one nonempty Arrow IPC stream of at most 8 MiB. `Next` checks
 length and SHA-256 before returning bytes. Use `input.Schema()` even on empty
 input. Use your Arrow library to produce complete, schema-compatible parts.
 Keep all bytes inside the step and propagate failures. The SDK records only
