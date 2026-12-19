@@ -234,6 +234,57 @@ sent, err := workflows.SendToQueue(ctx, "notify", queues, "que_…", []workflows
 `queues.Send(ctx, queueID, msgs, workflows.SendOptions{IdempotencyKey: …})` works outside
 workflows too (without a key, each call gets a random one, kept across its resends).
 
+## Lake pipeline steps (unreleased)
+
+Use `workflows.LakeInput` as the workflow input. Before a gate or delivery
+uses application privileges, check `in.MatchesRun(ctx.Run().ID)`. The
+transform helper checks this automatically. For a gate, enforce your
+approver policy and return `in.Decide("approve")` or `in.Decide("reject")`.
+Each decision includes the frozen review ID and digest. For an after-publication
+action, deduplicate the external effect by `in.Delivery.DeliveryID` and return
+`in.Acknowledge()` only after success. Lake can retry the same delivery in a
+new run. A workflow run's optional `PipelineID` and `PipelineRunID` link to
+Lake when the viewer has access.
+
+For transforms supply the assigned workload bot's own bearer as `APIKey`.
+The default API is `https://lake.ezghcloud.com`. Each request is confined to
+the named assignment. The bot needs `lake.pipelines.readStepInput` and
+`lake.pipelines.writeStepOutput` on the pipeline. The following identity
+transform assumes the input and output schemas match.
+
+```go
+copyOrders := workflows.New("copy_orders", func(ctx workflows.Context, in workflows.LakeInput) (workflows.LakeSealed, error) {
+    opts := workflows.LakeClientOptions{APIKey: workloadBotKey}
+    return workflows.TransformLake(ctx, "copy", in, opts,
+        func(sc workflows.StepContext, client *workflows.LakeClient, out *workflows.LakeWriter) error {
+            input, err := client.OpenInput(sc, "clean")
+            if err != nil { return err }
+            for {
+                part, data, err := input.Next(sc)
+                if err == io.EOF { return nil }
+                if err != nil { return err }
+                rows, err := strconv.ParseInt(part.Rows, 10, 64)
+                if err != nil { return err }
+                if err := out.WritePart(sc, data, rows); err != nil { return err }
+            }
+        })
+})
+```
+
+Each part is one complete Arrow IPC stream of at most 8 MiB. `Next` checks
+length and SHA-256 before returning bytes. Use `input.Schema()` even on empty
+input. Use your Arrow library to produce complete, schema-compatible parts.
+Keep all bytes inside the step and propagate failures. The SDK records only
+the sealed artifact ID and manifest digest. An empty output explicitly seals
+zero rows with the assigned schema. At most 8,192 parts are accepted.
+
+On retry reproduce every part in order from ordinal zero. The writer compares
+previous acknowledgements, skips identical writes and rejects a change. A
+prior seal must cover exactly the reproduced output. For use outside a
+workflow, `NewLakeClient`, `ResumeOutput`, `WritePart` and `Seal` expose the
+same checks. Discard a failed writer and resume from the service. Lake
+separately verifies the Arrow data, authorization and matching workflow result.
+
 ## Waiting for a message
 
 `WaitForMessage` suspends the workflow until a message for a key arrives on an EZGH queue, and

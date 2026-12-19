@@ -484,18 +484,21 @@ type RunStep struct {
 
 // WorkflowRun is a run of a workflow, as the API answers it. (Run is the step function.)
 type WorkflowRun struct {
-	ID          string    `json:"id"`
-	RunKey      *string   `json:"runKey"`
-	AppID       string    `json:"appId"`
-	Workflow    string    `json:"workflow"`
-	Status      string    `json:"status"`
-	Attempt     int       `json:"attempt"`
-	Error       *RunError `json:"error"`
-	CauseStepID *string   `json:"causeStepId"`
-	Steps       []RunStep `json:"steps"`
-	CreatedAt   string    `json:"createdAt"`
-	UpdatedAt   string    `json:"updatedAt"`
-	EndedAt     *string   `json:"endedAt"`
+	// Populated on a Lake dispatch only when the viewer can read that pipeline.
+	PipelineID    *string   `json:"pipelineId"`
+	PipelineRunID *string   `json:"pipelineRunId"`
+	ID            string    `json:"id"`
+	RunKey        *string   `json:"runKey"`
+	AppID         string    `json:"appId"`
+	Workflow      string    `json:"workflow"`
+	Status        string    `json:"status"`
+	Attempt       int       `json:"attempt"`
+	Error         *RunError `json:"error"`
+	CauseStepID   *string   `json:"causeStepId"`
+	Steps         []RunStep `json:"steps"`
+	CreatedAt     string    `json:"createdAt"`
+	UpdatedAt     string    `json:"updatedAt"`
+	EndedAt       *string   `json:"endedAt"`
 }
 
 // Terminal reports whether the run has ended.
