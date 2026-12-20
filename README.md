@@ -234,7 +234,7 @@ sent, err := workflows.SendToQueue(ctx, "notify", queues, "que_…", []workflows
 `queues.Send(ctx, queueID, msgs, workflows.SendOptions{IdempotencyKey: …})` works outside
 workflows too (without a key, each call gets a random one, kept across its resends).
 
-## Lake pipeline steps (unreleased)
+## Lake pipeline steps
 
 Use `workflows.LakeInput` as the workflow input. Before a gate or delivery
 uses application privileges, check `in.MatchesRun(ctx.Run().ID)`. The
