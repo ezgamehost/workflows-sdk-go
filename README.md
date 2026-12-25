@@ -11,7 +11,7 @@ The SDK uses only the Go standard library.
 go get github.com/ezgamehost/workflows-sdk-go
 ```
 
-**Status:** in development. Verified against workflows-stack: the conformance harness at `17faa9e`
+**Status:** in development. Verified against workflows-stack: the conformance harness at `0b7dbdf`
 (74 scenarios, push and pull) and the end-to-end suite at `f717543` (14 checks, phase 1 and
 phase 2); see [Verification](#verification).
 
