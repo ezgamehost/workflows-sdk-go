@@ -210,6 +210,17 @@ type Checkpoint struct {
 	Commands     []Command `json:"commands"`
 }
 
+// ReceiveRequest takes the run's unread messages of Name and records them as step StepID.
+type ReceiveRequest struct {
+	StepID string `json:"stepId"`
+	Name   string `json:"name"`
+}
+
+// ReceiveResponse is its answer; Messages is the recorded output, [] when there were none.
+type ReceiveResponse struct {
+	Messages json.RawMessage `json:"messages"`
+}
+
 // SDKInfo names the SDK that answered.
 type SDKInfo struct {
 	Name    string `json:"name"`

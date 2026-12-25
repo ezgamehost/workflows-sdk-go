@@ -726,6 +726,25 @@ func (c *Client) cancelRuns(ctx context.Context, ids []string) (int, error) {
 	return n, first
 }
 
+// SentRunMessage is a message Send delivered to a run.
+type SentRunMessage struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	SentAt string `json:"sentAt"`
+}
+
+// Send sends a message to a running run, which reads it with Receive. name matches
+// ^[A-Za-z0-9_.-]{1,64}$; body is JSON, at most 32 KiB. The same IdempotencyKey sends one message.
+// A run that's cancelling or has ended is a 409 run_not_running; one with 100 unread messages, a
+// 409 inbox_full.
+func (c *Client) Send(ctx context.Context, runID, name string, body any, o SendOptions) (*SentRunMessage, error) {
+	var out SentRunMessage
+	if err := c.do(ctx, request{method: http.MethodPost, path: "/runs/" + pe(runID) + "/messages", body: map[string]any{"name": name, "body": body}, key: o.IdempotencyKey, out: &out}); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Retry retries a failed run from its failed step; completed steps aren't run again.
 func (c *Client) Retry(ctx context.Context, runID string) (*WorkflowRun, error) {
 	var out WorkflowRun

@@ -16,6 +16,18 @@ type fakeIO struct {
 	answer      func(seq int) error // nil: accepted
 	payloads    map[string]json.RawMessage
 	pages       []protocol.Journal
+	receives    []protocol.ReceiveRequest
+	receive     func(protocol.ReceiveRequest) (json.RawMessage, error) // nil: no messages
+}
+
+func (f *fakeIO) Receive(_ context.Context, r protocol.ReceiveRequest) (json.RawMessage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.receives = append(f.receives, r)
+	if f.receive != nil {
+		return f.receive(r)
+	}
+	return json.RawMessage("[]"), nil
 }
 
 func (f *fakeIO) Checkpoint(_ context.Context, cp protocol.Checkpoint) error {

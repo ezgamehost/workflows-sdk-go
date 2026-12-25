@@ -342,5 +342,42 @@ func all() []workflows.Workflow {
 			}
 			return map[string]any{"received": true, "body": m.Body, "messageId": m.MessageID}, nil
 		}),
+		workflows.New("patched", func(ctx workflows.Context, _ none) (string, error) {
+			if workflows.Patched(ctx, "v2") {
+				return step(ctx, "new", "new")
+			}
+			return step(ctx, "old", "old")
+		}),
+		workflows.New("patchedlater", func(ctx workflows.Context, _ none) (map[string]any, error) {
+			if _, err := step(ctx, "before", 1); err != nil {
+				return nil, err
+			}
+			if err := workflows.Sleep(ctx, "nap", 2*time.Second); err != nil {
+				return nil, err
+			}
+			a, b := workflows.Patched(ctx, "v2"), workflows.Patched(ctx, "v2")
+			last, err := step(ctx, "last", 2)
+			return map[string]any{"a": a, "b": b, "last": last}, err
+		}),
+		workflows.New("patchedcleanup", func(ctx workflows.Context, _ none) (string, error) {
+			err := workflows.Sleep(ctx, "wait", time.Hour)
+			if workflows.Patched(ctx, "v2") {
+				if _, cerr := step(ctx, "cleanup", "cleaned"); cerr != nil {
+					return "", cerr
+				}
+			}
+			return "finished", err
+		}),
+		workflows.New("inbox", func(ctx workflows.Context, _ none) ([]json.RawMessage, error) {
+			if _, err := step(ctx, "work", 1); err != nil {
+				return nil, err
+			}
+			ms, err := workflows.Receive[json.RawMessage](ctx, "message")
+			bodies := make([]json.RawMessage, len(ms))
+			for i, m := range ms {
+				bodies[i] = m.Body
+			}
+			return bodies, err
+		}),
 	}
 }

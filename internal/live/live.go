@@ -1,5 +1,5 @@
-// Package live is the SDK's client for workflows-live: checkpoints, journal pages and payloads
-// during an invocation, and a pull worker's heartbeat and complete. Every call carries the
+// Package live is the SDK's client for workflows-live: checkpoints, journal pages, payloads and
+// run messages during an invocation, and a pull worker's heartbeat and complete. Every call carries the
 // invocation token.
 package live
 
@@ -35,6 +35,7 @@ type IO interface {
 	Checkpoint(ctx context.Context, cp protocol.Checkpoint) error
 	JournalPage(ctx context.Context, afterSeq int64) (protocol.Journal, error)
 	Payload(ctx context.Context, id string) (json.RawMessage, error)
+	Receive(ctx context.Context, r protocol.ReceiveRequest) (json.RawMessage, error)
 }
 
 // Client talks to workflows-live. 409 is ErrSuperseded; 429, 5xx and network errors are retried
@@ -206,6 +207,24 @@ func (c *Client) Payload(ctx context.Context, id string) (json.RawMessage, error
 		return nil, &CheckpointFailed{Code: "checkpoint_failed", Message: "workflows-live sent a payload that isn't JSON"}
 	}
 	return b, nil
+}
+
+// Receive takes the run's unread messages of r.Name, which the engine records as step r.StepID: a
+// resend answers the same messages.
+func (c *Client) Receive(ctx context.Context, r protocol.ReceiveRequest) (json.RawMessage, error) {
+	body, err := jsonx.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
+	b, err := c.do(ctx, http.MethodPost, "/v1/invocations/receive", body)
+	if err != nil {
+		return nil, err
+	}
+	var out protocol.ReceiveResponse
+	if err := json.Unmarshal(b, &out); err != nil || len(out.Messages) == 0 {
+		return nil, &CheckpointFailed{Code: "checkpoint_failed", Message: "workflows-live sent an answer without messages"}
+	}
+	return out.Messages, nil
 }
 
 // Complete sends a pull invocation's result.

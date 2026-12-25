@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -116,5 +117,28 @@ func TestHeartbeatReadsCancel(t *testing.T) {
 	hb, err := client(s, time.Minute).Heartbeat(context.Background())
 	if err != nil || hb.Cancel == nil {
 		t.Fatalf("%+v %v", hb, err)
+	}
+}
+
+func TestReceiveIsResentUnchanged(t *testing.T) {
+	var bodies []string
+	s, _ := server(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, r.Method+" "+r.URL.Path+" "+string(b))
+		if n == 1 {
+			w.WriteHeader(503)
+			return
+		}
+		_, _ = w.Write([]byte(`{"messages":[{"id":"m1"}]}`))
+	})
+	out, err := client(s, time.Minute).Receive(context.Background(), protocol.ReceiveRequest{StepID: "s", Name: "n"})
+	want := `POST /v1/invocations/receive {"stepId":"s","name":"n"}`
+	if err != nil || string(out) != `[{"id":"m1"}]` || len(bodies) != 2 || bodies[0] != want || bodies[1] != want {
+		t.Fatalf("%s %v %v", out, err, bodies)
+	}
+	s, _ = server(t, func(w http.ResponseWriter, _ *http.Request, _ int) { _, _ = w.Write([]byte(`{}`)) })
+	var cf *CheckpointFailed
+	if _, err := client(s, time.Minute).Receive(context.Background(), protocol.ReceiveRequest{StepID: "s", Name: "n"}); !errors.As(err, &cf) {
+		t.Fatal(err)
 	}
 }

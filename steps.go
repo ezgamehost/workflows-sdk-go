@@ -410,6 +410,31 @@ func WaitForMessage(ctx Context, name string, o WaitForMessageOptions, opts ...S
 	return m, true, nil
 }
 
+// Message is a message sent to the run (Client.Send), its JSON body decoded into T.
+type Message[T any] struct {
+	ID     string    `json:"id"`
+	Body   T         `json:"body"`
+	SentAt time.Time `json:"sentAt"`
+}
+
+// Receive takes the run's unread messages of that name (^[A-Za-z0-9_.-]{1,64}$), oldest first,
+// without waiting: none is an empty slice. They're recorded as a step, so a replay returns the
+// same ones. It returns at most 1 MiB of messages; the rest stay unread for the next call.
+func Receive[T any](ctx Context, name string) ([]Message[T], error) {
+	b, err := branchOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !protocol.ValidInboxName(name) {
+		return nil, argumentError("a message name matches ^[A-Za-z0-9_.-]{1,64}$; got %q", name)
+	}
+	r := b.call(&call{kind: kindReceive, name: name})
+	if r.err != nil {
+		return nil, r.err
+	}
+	return decodeInto[[]Message[T]](r.out)
+}
+
 // Parallel runs each branch concurrently and returns once every branch has returned: nil, the
 // one error, or the errors joined in branch order. Steps the branches reach together are planned
 // together and run as separate step invocations. Each branch must call steps with the Context

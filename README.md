@@ -11,9 +11,9 @@ The SDK uses only the Go standard library.
 go get github.com/ezgamehost/workflows-sdk-go
 ```
 
-**Status:** in development. Verified end to end against workflows-stack `f717543`: the
-conformance harness (61 scenarios, protocol 1.2's message waits included, push and pull) and the
-end-to-end suite (14 checks, phase 1 and phase 2); see [Verification](#verification).
+**Status:** in development. Verified against workflows-stack: the conformance harness at `f17c3ef`
+(71 scenarios, push and pull) and the end-to-end suite at `f717543` (14 checks, phase 1 and
+phase 2); see [Verification](#verification).
 
 ## Quick start
 
@@ -86,6 +86,7 @@ Steps are package functions that take the workflow's `Context`:
 | `Run[T](ctx, name, fn, opts...)` | Runs `fn` at least once and records its JSON result; on replay the result is returned without running `fn` |
 | `Sleep(ctx, name, d)`, `SleepUntil(ctx, name, t)` | A durable timer (at most a year) |
 | `Now(ctx, name)`, `UUID(ctx, name)` | A time or UUID recorded once, the same on every replay |
+| `Receive[T](ctx, name)` | The messages sent to the run since it last asked: see [Sending to a running workflow](#sending-to-a-running-workflow) |
 | `Patched(ctx, id)` | Whether this run takes a changed path: see [Changing a workflow's code](#changing-a-workflows-code) |
 | `CreateCallback(ctx, name, timeout)`, `WaitCallback[T](ctx, cb)` | A single-use callback URL, and waiting for its JSON body |
 | `Invoke[T](ctx, name, workflow, input)` | Starts a child run of a workflow in the same app and waits for its output |
@@ -315,6 +316,33 @@ if !ok {
   `ErrCancelled` from a pending wait.
 - Waits need a workflows-stack serving protocol 1.2; at 1.0 or 1.1 the run fails non-retriably.
 
+## Sending to a running workflow
+
+`Client.Send` sends a message to a running run, for example to steer it while it works. The
+workflow takes its unread messages with `Receive`, between steps:
+
+```go
+msg, err := c.Send(ctx, run.ID, "instructions", Instruction{Text: "check the last deploy"},
+	workflows.SendOptions{IdempotencyKey: slackEventID})
+
+// in the workflow:
+msgs, err := workflows.Receive[Instruction](ctx, "instructions")
+for _, m := range msgs {
+	plan = append(plan, m.Body.Text)
+}
+```
+
+- **`Receive` doesn't wait.** It returns the unread messages of that name, oldest first, as
+  `Message[T]{ID, Body, SentAt}`, or an empty slice. A message doesn't wake a workflow that's
+  sleeping or waiting: it's there the next time the workflow asks.
+- Each message is received once. What a call returned is recorded as one of the run's steps, so
+  replays return the same messages. A call returns at most 1 MiB of messages; the rest stay unread.
+- A name matches `^[A-Za-z0-9_.-]{1,64}$`; a body is any JSON, at most 32 KiB.
+- `Send` returns once the message is stored. Sends to a run with the same `IdempotencyKey` are one
+  message; without a key, each call sends its own (the same one on each of its resends).
+- A run that's cancelling or has ended answers `409 run_not_running`; one with 100 unread messages,
+  `409 inbox_full`.
+
 ## Labels
 
 Label runs to find them, or stop them, together, for example one customer's:
@@ -453,7 +481,7 @@ err = w.Run(ctx) // until ctx is done; then it drains running invocations
 
 ## What a credential can do
 
-- Run methods (`Start`, `Get`, `ListRuns`, `Cancel`, `CancelAll`, `Retry`, `Output`, `Input`, `StepOutput`, `Events`,
+- Run methods (`Start`, `Get`, `ListRuns`, `Cancel`, `CancelAll`, `Retry`, `Send`, `Output`, `Input`, `StepOutput`, `Events`,
   `CompleteCallback`) take an API key or a `workflows:runs` token.
 - App methods need an API key with `workflows.apps.*`.
 - Schedule methods need an API key with `workflows.schedules.*` (creating one also needs
@@ -526,6 +554,7 @@ if workflows.Patched(ctx, "fraud-check") {
 | What | Limit |
 | --- | --- |
 | A step's result, a workflow's output, a child's input, a callback body | 1 MiB of JSON |
+| A message sent to a run | 32 KiB of JSON; 100 unread per run |
 | A step name | 1–256 bytes of UTF-8, without NUL |
 | An explicit step ID | `^[A-Za-z0-9._:-]{1,128}$` |
 | A workflow name | `^[A-Za-z0-9_-]{1,64}$` |

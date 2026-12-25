@@ -47,6 +47,7 @@ const (
 	kindCallbackWait
 	kindInvoke
 	kindMessage // a wait for a queue message (1.2)
+	kindReceive // the run's unread messages, which the engine records as a value
 	kindPatched // a value whose id may be asked again, answered while cancelling too
 	kindGroup   // Parallel or Race: answered by the executor at once, never journaled
 )
@@ -814,6 +815,11 @@ func (x *executor) loop(ctx context.Context) ([]protocol.Command, error) {
 						return nil, err
 					}
 					continue
+				case kindReceive:
+					if err := x.receive(ctx, head); err != nil {
+						return nil, err
+					}
+					continue
 				}
 			}
 		}
@@ -1132,6 +1138,22 @@ func (x *executor) createMessageWait(ctx context.Context, c *call) error {
 		return err
 	}
 	x.journal[c.stepID] = protocol.JournalEntry{Seq: math.MaxInt64, StepID: c.stepID, Name: c.name, Kind: protocol.KindMessage, Status: protocol.StatusWaiting, Attempt: 1, QueueID: c.queueID, Key: c.key}
+	return nil
+}
+
+// receive takes the run's messages. The engine records them as the step, in seq order after what
+// this invocation has done so far, so the outbox goes first and the step needs no command.
+func (x *executor) receive(ctx context.Context, c *call) error {
+	if cmds := x.takeOutbox(); len(cmds) > 0 {
+		if err := x.checkpoint(ctx, cmds); err != nil {
+			return err
+		}
+	}
+	out, err := x.io.Receive(ctx, protocol.ReceiveRequest{StepID: c.stepID, Name: c.name})
+	if err != nil {
+		return err
+	}
+	x.resume(c, reply{out: out})
 	return nil
 }
 
