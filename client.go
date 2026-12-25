@@ -10,10 +10,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ezgamehost/workflows-sdk-go/internal/jsonx"
@@ -499,6 +502,18 @@ type WorkflowRun struct {
 	CreatedAt     string    `json:"createdAt"`
 	UpdatedAt     string    `json:"updatedAt"`
 	EndedAt       *string   `json:"endedAt"`
+	// Labels and Concurrency are nil from an API that predates them, and Concurrency for a run
+	// started without one.
+	Labels      map[string]string `json:"labels"`
+	Concurrency *RunConcurrency   `json:"concurrency"`
+}
+
+// RunConcurrency is a run's concurrency key and limit. Waiting: the run has work to do and no
+// slot yet (its status is running).
+type RunConcurrency struct {
+	Key     string `json:"key"`
+	Limit   int    `json:"limit"`
+	Waiting bool   `json:"waiting"`
 }
 
 // Terminal reports whether the run has ended.
@@ -511,10 +526,22 @@ func (r *WorkflowRun) Terminal() bool {
 }
 
 // StartOptions: RunKey makes the start idempotent (the same key, workflow and input return the
-// same run; different input is a 409 run_key_conflict).
+// same run; different input is a 409 run_key_conflict). Labels (at most 10: keys
+// ^[A-Za-z0-9_.-]{1,64}$, values 1–256 bytes) find and cancel the run later; anyone who may list
+// runs sees them, so never put a secret in one. Child runs inherit Labels and Concurrency.
 type StartOptions struct {
 	RunKey         string
 	IdempotencyKey string
+	Labels         map[string]string
+	Concurrency    *Concurrency
+}
+
+// Concurrency lets at most Limit (1–1,000) of the app's runs with the same Key
+// (^[A-Za-z0-9._:-]{1,128}$) work at once; the others wait for a slot. A run gives its slot up
+// while it sleeps or waits. The latest start's Limit applies to the key.
+type Concurrency struct {
+	Key   string `json:"key"`
+	Limit int    `json:"limit"`
 }
 
 // Start starts a run of workflow with input (JSON; nil for none).
@@ -526,6 +553,12 @@ func (c *Client) Start(ctx context.Context, appID, workflow string, input any, o
 	if o.RunKey != "" {
 		body["runKey"] = o.RunKey
 	}
+	if o.Labels != nil {
+		body["labels"] = o.Labels
+	}
+	if o.Concurrency != nil {
+		body["concurrency"] = o.Concurrency
+	}
 	var out WorkflowRun
 	return &out, c.do(ctx, request{method: http.MethodPost, path: "/runs", body: body, key: o.IdempotencyKey, out: &out})
 }
@@ -534,6 +567,60 @@ func (c *Client) Start(ctx context.Context, appID, workflow string, input any, o
 func (c *Client) Get(ctx context.Context, runID string) (*WorkflowRun, error) {
 	var out WorkflowRun
 	return &out, c.do(ctx, request{method: http.MethodGet, path: "/runs/" + pe(runID), out: &out})
+}
+
+// RunSummary is a run in a list. Its Error has only a code and a name.
+type RunSummary struct {
+	ID            string            `json:"id"`
+	RunKey        *string           `json:"runKey"`
+	AppID         string            `json:"appId"`
+	Workflow      string            `json:"workflow"`
+	Status        string            `json:"status"`
+	Attempt       int               `json:"attempt"`
+	Labels        map[string]string `json:"labels"`
+	Error         *RunError         `json:"error"`
+	ScheduleID    *string           `json:"scheduleId"`
+	ScheduledTime *string           `json:"scheduledTime"`
+	ParentRunID   *string           `json:"parentRunId"`
+	CreatedAt     string            `json:"createdAt"`
+	UpdatedAt     string            `json:"updatedAt"`
+	EndedAt       *string           `json:"endedAt"`
+}
+
+// RunsPage is a page of the project's runs, newest first.
+type RunsPage struct {
+	Runs       []RunSummary `json:"runs"`
+	NextCursor *string      `json:"nextCursor"`
+}
+
+// ListRunsOptions filters and pages runs: a run matches every filter set, and has every one of
+// Labels.
+type ListRunsOptions struct {
+	Status   string
+	AppID    string
+	Workflow string
+	Labels   map[string]string
+	Cursor   string
+	Limit    int
+}
+
+// ListRuns reads a page of the project's runs. The list lags changes by about a second; Get
+// doesn't.
+func (c *Client) ListRuns(ctx context.Context, o ListRunsOptions) (*RunsPage, error) {
+	q := url.Values{}
+	for k, v := range map[string]string{"status": o.Status, "appId": o.AppID, "workflow": o.Workflow} {
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(o.Labels)) {
+		q.Add("label", k+":"+o.Labels[k])
+	}
+	var out RunsPage
+	if err := c.do(ctx, request{method: http.MethodGet, path: "/runs" + filteredQuery(q, o.Cursor, o.Limit), out: &out}); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // CancelOptions: the run's code gets GracePeriodSeconds (0–3600, default 300) to clean up.
@@ -549,6 +636,94 @@ func (c *Client) Cancel(ctx context.Context, runID string, o CancelOptions) (*Wo
 	}
 	var out WorkflowRun
 	return &out, c.do(ctx, request{method: http.MethodPost, path: "/runs/" + pe(runID) + "/cancel", body: body, out: &out})
+}
+
+// CancelAllOptions: the runs with every one of Labels (at least one is required), of the app and
+// the workflow when they're set.
+type CancelAllOptions struct {
+	Labels   map[string]string
+	AppID    string
+	Workflow string
+}
+
+// cancelsAtOnce is how many of CancelAll's cancels are in flight at most.
+const cancelsAtOnce = 8
+
+// CancelAll cancels every running run with the labels, and returns how many it cancelled. It lists
+// the runs again until it finds none it hasn't cancelled; the list lags about a second, so a run
+// started during the call can be missed. At the first error it stops, and returns the error with
+// the number cancelled so far.
+func (c *Client) CancelAll(ctx context.Context, o CancelAllOptions) (int, error) {
+	if len(o.Labels) == 0 {
+		return 0, errors.New("workflows: CancelAll needs at least one label")
+	}
+	seen := map[string]bool{}
+	cancelled := 0
+	for {
+		found := false
+		for cursor := ""; ; {
+			page, err := c.ListRuns(ctx, ListRunsOptions{Status: RunStatusRunning, AppID: o.AppID, Workflow: o.Workflow, Labels: o.Labels, Cursor: cursor, Limit: 100})
+			if err != nil {
+				return cancelled, err
+			}
+			var ids []string
+			for _, r := range page.Runs {
+				if !seen[r.ID] {
+					seen[r.ID], found = true, true
+					ids = append(ids, r.ID)
+				}
+			}
+			n, err := c.cancelRuns(ctx, ids)
+			cancelled += n
+			if err != nil {
+				return cancelled, err
+			}
+			if page.NextCursor == nil || *page.NextCursor == "" {
+				break
+			}
+			cursor = *page.NextCursor
+		}
+		if !found {
+			return cancelled, nil
+		}
+	}
+}
+
+// cancelRuns cancels the runs, cancelsAtOnce at a time, skipping those that have ended. It starts
+// no more after an error, and returns how many it cancelled and the first error.
+func (c *Client) cancelRuns(ctx context.Context, ids []string) (int, error) {
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		n     int
+		first error
+	)
+	slots := make(chan struct{}, cancelsAtOnce)
+	for _, id := range ids {
+		slots <- struct{}{}
+		mu.Lock()
+		stop := first != nil
+		mu.Unlock()
+		if stop {
+			break
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			_, err := c.Cancel(ctx, id, CancelOptions{})
+			var ae *APIError
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				n++
+			case errors.As(err, &ae) && ae.Status == http.StatusConflict && ae.Code == "run_not_running":
+			case first == nil:
+				first = err
+			}
+		})
+	}
+	wg.Wait()
+	return n, first
 }
 
 // Retry retries a failed run from its failed step; completed steps aren't run again.
@@ -595,8 +770,10 @@ type EventsOptions struct {
 	Limit  int
 }
 
-func query(cursor string, limit int) string {
-	q := url.Values{}
+func query(cursor string, limit int) string { return filteredQuery(url.Values{}, cursor, limit) }
+
+// filteredQuery is query with a list's filters, q.
+func filteredQuery(q url.Values, cursor string, limit int) string {
 	if cursor != "" {
 		q.Set("cursor", cursor)
 	}

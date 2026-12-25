@@ -315,6 +315,49 @@ if !ok {
   `ErrCancelled` from a pending wait.
 - Waits need a workflows-stack serving protocol 1.2; at 1.0 or 1.1 the run fails non-retriably.
 
+## Labels
+
+Label runs to find them, or stop them, together, for example one customer's:
+
+```go
+run, err := c.Start(ctx, appID, "investigate", alert, workflows.StartOptions{
+	Labels: map[string]string{"customer": "acme", "severity": "high"},
+})
+page, err := c.ListRuns(ctx, workflows.ListRunsOptions{
+	Status: workflows.RunStatusRunning, Labels: map[string]string{"customer": "acme"},
+})
+n, err := c.CancelAll(ctx, workflows.CancelAllOptions{Labels: map[string]string{"customer": "acme"}})
+```
+
+- A run has at most 10 labels, set when it starts; its child runs inherit them. Keys match
+  `^[A-Za-z0-9_.-]{1,64}$`; values are 1–256 bytes of UTF-8 without control characters.
+- Anyone who may list runs sees their labels: never put a secret in one.
+- `ListRuns` returns the runs that have every label given, newest first, a page at a time
+  (`NextCursor`). It also filters by `AppID` and `Workflow`.
+- `CancelAll` cancels every running run with the labels (at least one is required; `AppID` and
+  `Workflow` narrow it) and returns how many it cancelled. At the first error it stops, and returns
+  the error with the number cancelled so far. The list of runs lags about a second, so a run
+  started during the call can be missed: stop starting runs first.
+
+## Limiting concurrency per key
+
+`Concurrency` limits how many runs with the same key work at once, so one customer's burst doesn't
+take every worker:
+
+```go
+run, err := c.Start(ctx, appID, "investigate", alert, workflows.StartOptions{
+	Concurrency: &workflows.Concurrency{Key: "customer:acme", Limit: 5},
+})
+```
+
+- A key (`^[A-Za-z0-9._:-]{1,128}$`) belongs to one app; the limit is 1–1,000 runs. Child runs
+  inherit both.
+- A run over the limit waits for a slot: its status is `running` and `run.Concurrency.Waiting` is
+  true. A run holds one slot however many steps it runs in parallel, and gives it up while it
+  sleeps, waits, or backs off before a retry.
+- The limit of the latest start with a key applies to the key. Lowering it stops nothing that's
+  running.
+
 ## Schedules
 
 ```go
@@ -410,7 +453,7 @@ err = w.Run(ctx) // until ctx is done; then it drains running invocations
 
 ## What a credential can do
 
-- Run methods (`Start`, `Get`, `Cancel`, `Retry`, `Output`, `Input`, `StepOutput`, `Events`,
+- Run methods (`Start`, `Get`, `ListRuns`, `Cancel`, `CancelAll`, `Retry`, `Output`, `Input`, `StepOutput`, `Events`,
   `CompleteCallback`) take an API key or a `workflows:runs` token.
 - App methods need an API key with `workflows.apps.*`.
 - Schedule methods need an API key with `workflows.schedules.*` (creating one also needs
