@@ -18,7 +18,7 @@ type note struct {
 	Text string `json:"text"`
 }
 
-func inboxWF(got *[]Message[note]) Workflow {
+func inboxWF(got *[]InboxMessage[note]) Workflow {
 	return New("inbox", func(ctx Context, _ none) (int, error) {
 		if _, err := step(ctx, "work", 1); err != nil {
 			return 0, err
@@ -30,7 +30,7 @@ func inboxWF(got *[]Message[note]) Workflow {
 }
 
 func TestReceiveTakesTheMessagesAfterACheckpoint(t *testing.T) {
-	var got []Message[note]
+	var got []InboxMessage[note]
 	var before int
 	io := &fakeIO{}
 	io.receive = func(protocol.ReceiveRequest) (json.RawMessage, error) {
@@ -67,7 +67,7 @@ func TestReceiveTakesTheMessagesAfterACheckpoint(t *testing.T) {
 }
 
 func TestReceiveStopsWhenItIsntTaken(t *testing.T) {
-	var got []Message[note]
+	var got []InboxMessage[note]
 	for _, answer := range []error{live.ErrSuperseded, &live.CheckpointFailed{Code: "checkpoint_failed"}} {
 		io := &fakeIO{receive: func(protocol.ReceiveRequest) (json.RawMessage, error) { return nil, answer }}
 		inv := invocation("inbox", nil, entry(1, "work", "run", "completed", 1, "1"))
@@ -102,11 +102,31 @@ func TestReceiveIsRefusedWhileCancellingAndPendingInAStep(t *testing.T) {
 		t.Fatalf("%v, receives %s, commands %s", refused, show(io.receives), show(cmds))
 	}
 
-	var got []Message[note]
+	var got []InboxMessage[note]
 	inv = invocation("inbox", nil, entry(1, "work", "run", "completed", 1, "1"))
 	inv.Kind, inv.TargetStepID = protocol.InvocationStep, protocol.StepID("later", 0)
 	io = &fakeIO{}
 	if cmds := run(t, inboxWF(&got), inv, io); len(cmds) != 0 || len(io.receives) != 0 {
+		t.Fatalf("receives %s commands %s", show(io.receives), show(cmds))
+	}
+}
+
+// The messages stay unread, and the next invocation carries the cancel to the workflow.
+func TestReceiveTakesNothingAfterAHeartbeatCancel(t *testing.T) {
+	cancelled := make(chan struct{})
+	wf := New("stopped", func(ctx Context, _ none) (any, error) {
+		if _, err := Run(ctx, "work", func(sc StepContext) (int, error) {
+			close(cancelled)
+			<-sc.Done()
+			return 1, nil
+		}); err != nil {
+			return nil, err
+		}
+		return Receive[note](ctx, "message")
+	})
+	io := &fakeIO{}
+	cmds := run(t, wf, invocation("stopped", nil), io, func(o *execOptions) { o.Cancelled = cancelled })
+	if show(types(cmds)) != `["stepCompleted"]` || len(io.receives) != 0 {
 		t.Fatalf("receives %s commands %s", show(io.receives), show(cmds))
 	}
 }

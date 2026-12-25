@@ -829,6 +829,10 @@ func (x *executor) loop(ctx context.Context) ([]protocol.Command, error) {
 					}
 					continue
 				case kindReceive:
+					if x.hbCancel.Load() {
+						// The messages stay unread; the next invocation carries the cancel.
+						return x.end(nil), nil
+					}
 					if err := x.receive(ctx, head); err != nil {
 						return nil, err
 					}

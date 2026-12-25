@@ -413,8 +413,8 @@ func WaitForMessage(ctx Context, name string, o WaitForMessageOptions, opts ...S
 	return m, true, nil
 }
 
-// Message is a message sent to the run (Client.Send), its JSON body decoded into T.
-type Message[T any] struct {
+// InboxMessage is a message sent to the run (Client.Send), its JSON body decoded into T.
+type InboxMessage[T any] struct {
 	ID     string    `json:"id"`
 	Body   T         `json:"body"`
 	SentAt time.Time `json:"sentAt"`
@@ -423,7 +423,11 @@ type Message[T any] struct {
 // Receive takes the run's unread messages of that name (^[A-Za-z0-9_.-]{1,64}$), oldest first,
 // without waiting: none is an empty slice. They're recorded as a step, so a replay returns the
 // same ones. It returns at most 1 MiB of messages; the rest stay unread for the next call.
-func Receive[T any](ctx Context, name string) ([]Message[T], error) {
+//
+// If one body doesn't decode into T, the whole call returns an error (non-retriable), on every
+// replay too: the messages have been taken. When senders may differ, take json.RawMessage and
+// decode each body.
+func Receive[T any](ctx Context, name string) ([]InboxMessage[T], error) {
 	b, err := branchOf(ctx)
 	if err != nil {
 		return nil, err
@@ -435,7 +439,7 @@ func Receive[T any](ctx Context, name string) ([]Message[T], error) {
 	if r.err != nil {
 		return nil, r.err
 	}
-	return decodeInto[[]Message[T]](r.out)
+	return decodeInto[[]InboxMessage[T]](r.out)
 }
 
 // Parallel runs each branch concurrently and returns once every branch has returned: nil, the

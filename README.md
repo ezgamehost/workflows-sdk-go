@@ -333,10 +333,13 @@ for _, m := range msgs {
 ```
 
 - **`Receive` doesn't wait.** It returns the unread messages of that name, oldest first, as
-  `Message[T]{ID, Body, SentAt}`, or an empty slice. A message doesn't wake a workflow that's
+  `InboxMessage[T]{ID, Body, SentAt}`, or an empty slice. A message doesn't wake a workflow that's
   sleeping or waiting: it's there the next time the workflow asks.
 - Each message is received once. What a call returned is recorded as one of the run's steps, so
   replays return the same messages. A call returns at most 1 MiB of messages; the rest stay unread.
+- One body that doesn't decode into `T` fails the whole call (non-retriable), and replays fail the
+  same way: the messages have been taken. If senders may differ, use `Receive[json.RawMessage]` and
+  decode each body yourself.
 - A name matches `^[A-Za-z0-9_.-]{1,64}$`; a body is any JSON, at most 32 KiB.
 - `Send` returns once the message is stored. Sends to a run with the same `IdempotencyKey` are one
   message; without a key, each call sends its own (the same one on each of its resends).
@@ -544,8 +547,9 @@ if workflows.Patched(ctx, "fraud-check") {
 
 - The answer is recorded the first time a run asks, so its replays, and later calls with the same
   id, get the same one. Use a new id for each change.
-- Keep the old branch until no run older than the deploy is open; then delete both the branch and
-  the `Patched` call.
+- Keep the old branch while any run is open that started before the deploy, or that failed and was
+  retried since: a retried run can still take the old path. Then delete both the branch and the
+  `Patched` call.
 - It works in cleanup code while the run is cancelling. It returns no error: an invalid id
   (`^[A-Za-z0-9._-]{1,100}$`) fails the run.
 

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ezgamehost/workflows-sdk-go/internal/jsonx"
+	"github.com/ezgamehost/workflows-sdk-go/internal/protocol"
 )
 
 // DefaultBaseURL is the Workflows API.
@@ -617,6 +618,10 @@ func (c *Client) ListRuns(ctx context.Context, o ListRunsOptions) (*RunsPage, er
 		q.Add("status", s)
 	}
 	for _, k := range slices.Sorted(maps.Keys(o.Labels)) {
+		// The API splits a label at its first ":", so a key with one would match other runs.
+		if !protocol.ValidLabelKey(k) {
+			return nil, fmt.Errorf("workflows: a label's key matches ^[A-Za-z0-9_.-]{1,64}$; got %q", k)
+		}
 		q.Add("label", k+":"+o.Labels[k])
 	}
 	var out RunsPage

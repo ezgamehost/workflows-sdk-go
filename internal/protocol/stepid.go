@@ -25,6 +25,7 @@ var (
 	workerIDRe     = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 	errorCodeRe    = regexp.MustCompile(`^(user|workflows\.[a-z_]+)$`)
 	messageKeyRe   = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,256}$`)
+	labelKeyRe     = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 	inboxNameRe    = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 	patchIDRe      = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 )
@@ -37,6 +38,9 @@ func ValidMessageKey(s string) bool { return messageKeyRe.MatchString(s) }
 
 // ValidStepIDOverride: an explicit step ID matches ^[A-Za-z0-9._:-]{1,128}$.
 func ValidStepIDOverride(s string) bool { return stepIDRe.MatchString(s) }
+
+// ValidLabelKey: a run label's key matches ^[A-Za-z0-9_.-]{1,64}$.
+func ValidLabelKey(s string) bool { return labelKeyRe.MatchString(s) }
 
 // ValidInboxName: a run message's name matches ^[A-Za-z0-9_.-]{1,64}$.
 func ValidInboxName(s string) bool { return inboxNameRe.MatchString(s) }

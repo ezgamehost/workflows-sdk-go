@@ -51,6 +51,19 @@ func TestListRuns(t *testing.T) {
 	}
 }
 
+// "a:b" would be sent as a:b:c, which the API reads as the label a with the value b:c.
+func TestLabelKeysAreCheckedBeforeListing(t *testing.T) {
+	c, reqs := apiServer(t, func(_ int, _ *http.Request, w http.ResponseWriter) { _, _ = w.Write([]byte(`{"runs":[]}`)) })
+	for _, k := range []string{"a:b", "", "has space", strings.Repeat("k", 65)} {
+		labels := map[string]string{"ok": "v", k: "c"}
+		_, lerr := c.ListRuns(context.Background(), ListRunsOptions{Labels: labels})
+		_, cerr := c.CancelAll(context.Background(), CancelAllOptions{Labels: labels})
+		if lerr == nil || cerr == nil || len(*reqs) != 0 {
+			t.Errorf("%q: %v, %v after %d requests", k, lerr, cerr, len(*reqs))
+		}
+	}
+}
+
 // Two pages, the second repeating a run, one run that has just ended, and a run started meanwhile.
 func TestCancelAllUntilAPassFindsNoneNew(t *testing.T) {
 	var lists atomic.Int32
