@@ -100,6 +100,17 @@ func argumentError(format string, args ...any) error {
 	return &Error{Code: "user", Name: "TypeError", Message: fmt.Sprintf(format, args...)}
 }
 
+// misuse is what a call that returns no error panics with; panicError keeps its error as it is.
+type misuse struct{ error }
+
+// panicError is a recovered panic as the error of the workflow or step that panicked.
+func panicError(r any) error {
+	if m, ok := r.(misuse); ok {
+		return m.error
+	}
+	return &Error{Code: "user", Name: "panic", Message: fmt.Sprint(r)}
+}
+
 func newError(code, name, format string, args ...any) *Error {
 	return &Error{Code: code, Name: name, Message: fmt.Sprintf(format, args...)}
 }

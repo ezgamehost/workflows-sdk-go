@@ -227,6 +227,33 @@ func UUID(ctx Context, name string) (string, error) {
 	return decodeInto[string](r.out)
 }
 
+// Patched guards a change to a workflow's code: it answers true on the new path, and false for a
+// run that already went past this point on older code. The first call with an id
+// (^[A-Za-z0-9._-]{1,100}$) records the answer; replays and later calls with that id return it. It
+// works while cancelling too. It returns no error, so misuse (an invalid id, a call inside a step's
+// function) panics, which fails the run or the step.
+func Patched(ctx Context, id string) bool {
+	b, err := branchOf(ctx)
+	if err != nil {
+		panic(misuse{err})
+	}
+	if !protocol.ValidPatchID(id) {
+		panic(misuse{argumentError("a patch id matches ^[A-Za-z0-9._-]{1,100}$; got %q", id)})
+	}
+	stepID := "patched:" + id
+	r := b.call(&call{kind: kindPatched, name: stepID, explicit: stepID, produce: func(x *executor) (json.RawMessage, error) {
+		return jsonx.Marshal(!x.unclaimed())
+	}})
+	if r.err != nil {
+		panic(misuse{r.err})
+	}
+	patched, err := decodeInto[bool](r.out)
+	if err != nil {
+		panic(misuse{err})
+	}
+	return patched
+}
+
 // Callback is a single-use callback: POSTing JSON to URL completes it, once. Token is its only
 // credential; treat both as secrets.
 type Callback struct {

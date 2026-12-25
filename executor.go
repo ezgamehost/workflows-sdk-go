@@ -47,6 +47,7 @@ const (
 	kindCallbackWait
 	kindInvoke
 	kindMessage // a wait for a queue message (1.2)
+	kindPatched // a value whose id may be asked again, answered while cancelling too
 	kindGroup   // Parallel or Race: answered by the executor at once, never journaled
 )
 
@@ -198,7 +199,9 @@ type executor struct {
 	epoch        int
 	order        int
 	counters     map[string]int
-	explicit     map[string]bool
+	explicit     map[string]callKind
+	claimed      map[string]bool  // the step IDs of every registered call
+	patched      map[string]reply // Patched's answers by step ID: a repeat gets the same one
 	outbox       []protocol.Command
 	cpSeq        int
 	executed     int
@@ -247,7 +250,8 @@ func execute(ctx context.Context, inv *protocol.Invocation, wf *definition, io l
 		inv: inv, wf: wf, io: io, o: o, now: o.Now, rand: o.Rand,
 		parallel: supportsParallel(inv.ProtocolVersion),
 		events:   make(chan event, 64),
-		journal:  map[string]protocol.JournalEntry{}, counters: map[string]int{}, explicit: map[string]bool{},
+		journal:  map[string]protocol.JournalEntry{}, counters: map[string]int{}, explicit: map[string]callKind{},
+		claimed: map[string]bool{}, patched: map[string]reply{},
 		errStep: map[*Error]string{}, branchErrs: map[*branch]error{},
 	}
 	if x.now == nil {
@@ -412,7 +416,7 @@ func (x *executor) spawn(path []int, g *group, index int, fn func(Context) error
 		returned := false
 		defer func() {
 			if r := recover(); r != nil {
-				err = &Error{Code: "user", Name: "panic", Message: fmt.Sprint(r)}
+				err = panicError(r)
 				returned = true
 			}
 			x.events <- event{done: b, err: err, exited: !returned}
@@ -493,6 +497,9 @@ func (x *executor) handle(ev event) {
 
 func (x *executor) resume(c *call, r reply) {
 	c.settled = true
+	if c.kind == kindPatched {
+		x.patched[c.stepID] = r
+	}
 	x.epoch++
 	if b := c.b; b != nil && !b.active {
 		b.active = true
@@ -617,22 +624,35 @@ func (x *executor) assign(pending []*call) {
 			x.setFatal(NonRetriable(fmt.Errorf("workflows.WaitForMessage needs protocol 1.2; this invocation is %s", x.inv.ProtocolVersion)))
 		}
 		if c.explicit != "" {
-			if x.explicit[c.explicit] {
+			if k, used := x.explicit[c.explicit]; used && (k != kindPatched || c.kind != kindPatched) {
 				x.setFatal(newError("workflows.duplicate_step_name", "DuplicateStepName", "the step id %q is used twice; give each step its own id", c.explicit))
 			}
-			x.explicit[c.explicit] = true
+			x.explicit[c.explicit] = c.kind
 			c.stepID = c.explicit
+			x.claimed[c.stepID] = true
 			continue
 		}
 		n := x.counters[c.name]
 		x.counters[c.name] = n + 1
 		c.stepID = protocol.StepID(c.name, n)
+		x.claimed[c.stepID] = true
 		for _, o := range pending {
 			if o != c && o.assigned && !o.settled && o.explicit == "" && o.kind != kindCallbackWait && o.name == c.name && o.stepID != "" && o.stepID != c.stepID {
 				x.setFatal(newError("workflows.duplicate_step_name", "DuplicateStepName", "two steps named %q are pending at once; give each a distinct name or an ID", c.name))
 			}
 		}
 	}
+}
+
+// unclaimed: the journal holds an entry no call has registered. At the frontier, that means the
+// run went past this point on older code.
+func (x *executor) unclaimed() bool {
+	for id := range x.journal {
+		if !x.claimed[id] {
+			return true
+		}
+	}
+	return false
 }
 
 var settledStatus = map[string]bool{protocol.StatusCompleted: true, protocol.StatusFailed: true, protocol.StatusCancelled: true}
@@ -715,6 +735,10 @@ func (x *executor) loop(ctx context.Context) ([]protocol.Command, error) {
 		if x.fatal != nil {
 			continue
 		}
+		if again := firstOf(pending, func(p *call) bool { _, ok := x.patched[p.stepID]; return ok }); again != nil {
+			x.resume(again, x.patched[again.stepID])
+			continue
+		}
 		var best *call
 		var bestEntry protocol.JournalEntry
 		var bestSeq int64
@@ -735,15 +759,15 @@ func (x *executor) loop(ctx context.Context) ([]protocol.Command, error) {
 			return x.stepInvocation(ctx, pending)
 		}
 		c := pending[0]
-		if x.inv.Cancel != nil && !x.cancelThrown {
+		if x.inv.Cancel != nil && !x.cancelThrown && c.kind != kindPatched {
 			x.cancelThrown = true
 			x.resume(c, reply{err: cancelledError("the run was cancelled")})
 			continue
 		}
 		if x.cancelThrown {
-			// Only Run cleanup steps run while cancelling: the first other call, wherever it is,
-			// is refused at once.
-			if refused := firstOf(pending, func(p *call) bool { return p.kind != kindRun }); refused != nil {
+			// Only Run cleanup steps run (and Patched answers) while cancelling: the first other
+			// call, wherever it is, is refused at once.
+			if refused := firstOf(pending, func(p *call) bool { return p.kind != kindRun && p.kind != kindPatched }); refused != nil {
 				x.resume(refused, reply{err: cancelledError("the run is cancelling: only workflows.Run cleanup steps can run")})
 				continue
 			}
@@ -772,7 +796,7 @@ func (x *executor) loop(ctx context.Context) ([]protocol.Command, error) {
 		if head != nil {
 			if _, journaled := x.journal[head.stepID]; !journaled {
 				switch head.kind {
-				case kindValue:
+				case kindValue, kindPatched:
 					v, err := head.produce(x)
 					if err != nil {
 						return nil, err
@@ -1046,7 +1070,7 @@ func (x *executor) runFn(ctx context.Context, c *call, attempt int) (json.RawMes
 		defer func() {
 			switch r := recover(); {
 			case r != nil:
-				done <- result{err: &Error{Code: "user", Name: "panic", Message: fmt.Sprint(r)}}
+				done <- result{err: panicError(r)}
 			case !returned:
 				// runtime.Goexit in the step's function (t.FailNow, say): the step fails.
 				done <- result{err: NonRetriable(argumentError("step %q's function ended its goroutine (runtime.Goexit) without returning", c.name))}

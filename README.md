@@ -86,6 +86,7 @@ Steps are package functions that take the workflow's `Context`:
 | `Run[T](ctx, name, fn, opts...)` | Runs `fn` at least once and records its JSON result; on replay the result is returned without running `fn` |
 | `Sleep(ctx, name, d)`, `SleepUntil(ctx, name, t)` | A durable timer (at most a year) |
 | `Now(ctx, name)`, `UUID(ctx, name)` | A time or UUID recorded once, the same on every replay |
+| `Patched(ctx, id)` | Whether this run takes a changed path: see [Changing a workflow's code](#changing-a-workflows-code) |
 | `CreateCallback(ctx, name, timeout)`, `WaitCallback[T](ctx, cb)` | A single-use callback URL, and waiting for its JSON body |
 | `Invoke[T](ctx, name, workflow, input)` | Starts a child run of a workflow in the same app and waits for its output |
 | `Parallel(ctx, branches...)`, `All(ctx, branches...)`, `Race(ctx, branches...)` | Concurrent branches whose steps are planned together |
@@ -143,8 +144,8 @@ if errors.Is(err, workflows.ErrCallbackTimeout) { /* … */ }
 
 `Client.Cancel` cancels a run. The step the workflow is waiting on returns an error matching
 `ErrCancelled`, and `ctx.Done()` is closed. The workflow may then run `Run` cleanup steps, which
-retry as usual, within the grace period (default 5 minutes); any other step returns
-`ErrCancelled` at once. The run ends `cancelled` whatever the workflow returns.
+retry as usual, within the grace period (default 5 minutes), and ask `Patched`; any other step
+returns `ErrCancelled` at once. The run ends `cancelled` whatever the workflow returns.
 
 ## Parallel, All and Race
 
@@ -455,6 +456,27 @@ effects.
   nothing and ends that deferred function.
 - Use `Now` and `UUID` instead of `time.Now` and random numbers, and don't depend on map
   iteration order.
+
+## Changing a workflow's code
+
+A run started on older code continues on the code you deploy, so a change to which steps run, or in
+what order, needs a guard. `Patched` answers `true` on the new path, and `false` for a run that
+already went past that point on older code:
+
+```go
+if workflows.Patched(ctx, "fraud-check") {
+	_, err = workflows.Run(ctx, "check-and-charge", checkAndCharge)
+} else {
+	_, err = workflows.Run(ctx, "charge", charge)
+}
+```
+
+- The answer is recorded the first time a run asks, so its replays, and later calls with the same
+  id, get the same one. Use a new id for each change.
+- Keep the old branch until no run older than the deploy is open; then delete both the branch and
+  the `Patched` call.
+- It works in cleanup code while the run is cancelling. It returns no error: an invalid id
+  (`^[A-Za-z0-9._-]{1,100}$`) fails the run.
 
 ## Limits
 
