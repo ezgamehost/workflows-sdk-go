@@ -39,11 +39,11 @@ func TestListRuns(t *testing.T) {
 	c, reqs := apiServer(t, func(_ int, _ *http.Request, w http.ResponseWriter) {
 		_, _ = w.Write([]byte(`{"runs":[{"id":"r1","status":"failed","labels":{"tenant":"acme"},"error":{"code":"user","name":"Error"}}],"nextCursor":"c2"}`))
 	})
-	p, err := c.ListRuns(context.Background(), ListRunsOptions{Status: RunStatusFailed, AppID: "a1", Workflow: "wf", Labels: map[string]string{"tenant": "acme:eu", "env": "prod"}, Cursor: "c1", Limit: 10})
+	p, err := c.ListRuns(context.Background(), ListRunsOptions{Statuses: []string{RunStatusFailed, RunStatusTimedOut}, AppID: "a1", Workflow: "wf", Labels: map[string]string{"tenant": "acme:eu", "env": "prod"}, Cursor: "c1", Limit: 10})
 	if err != nil || len(p.Runs) != 1 || p.Runs[0].Labels["tenant"] != "acme" || p.Runs[0].Error.Name != "Error" || p.NextCursor == nil || *p.NextCursor != "c2" {
 		t.Fatalf("%+v %v", p, err)
 	}
-	if got := (*reqs)[0].path; got != projectPath+"/runs?appId=a1&cursor=c1&label=env%3Aprod&label=tenant%3Aacme%3Aeu&limit=10&status=failed&workflow=wf" {
+	if got := (*reqs)[0].path; got != projectPath+"/runs?appId=a1&cursor=c1&label=env%3Aprod&label=tenant%3Aacme%3Aeu&limit=10&status=failed&status=timedOut&workflow=wf" {
 		t.Fatal(got)
 	}
 	if _, err := c.ListRuns(context.Background(), ListRunsOptions{}); err != nil || (*reqs)[1].path != projectPath+"/runs" {

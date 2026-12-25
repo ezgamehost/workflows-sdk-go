@@ -593,10 +593,10 @@ type RunsPage struct {
 	NextCursor *string      `json:"nextCursor"`
 }
 
-// ListRunsOptions filters and pages runs: a run matches every filter set, and has every one of
-// Labels.
+// ListRunsOptions filters and pages runs: a run matches every filter set, with any one of Statuses
+// and every one of Labels.
 type ListRunsOptions struct {
-	Status   string
+	Statuses []string
 	AppID    string
 	Workflow string
 	Labels   map[string]string
@@ -608,10 +608,13 @@ type ListRunsOptions struct {
 // doesn't.
 func (c *Client) ListRuns(ctx context.Context, o ListRunsOptions) (*RunsPage, error) {
 	q := url.Values{}
-	for k, v := range map[string]string{"status": o.Status, "appId": o.AppID, "workflow": o.Workflow} {
+	for k, v := range map[string]string{"appId": o.AppID, "workflow": o.Workflow} {
 		if v != "" {
 			q.Set(k, v)
 		}
+	}
+	for _, s := range o.Statuses {
+		q.Add("status", s)
 	}
 	for _, k := range slices.Sorted(maps.Keys(o.Labels)) {
 		q.Add("label", k+":"+o.Labels[k])
@@ -662,7 +665,7 @@ func (c *Client) CancelAll(ctx context.Context, o CancelAllOptions) (int, error)
 	for {
 		found := false
 		for cursor := ""; ; {
-			page, err := c.ListRuns(ctx, ListRunsOptions{Status: RunStatusRunning, AppID: o.AppID, Workflow: o.Workflow, Labels: o.Labels, Cursor: cursor, Limit: 100})
+			page, err := c.ListRuns(ctx, ListRunsOptions{Statuses: []string{RunStatusRunning}, AppID: o.AppID, Workflow: o.Workflow, Labels: o.Labels, Cursor: cursor, Limit: 100})
 			if err != nil {
 				return cancelled, err
 			}
