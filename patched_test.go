@@ -35,6 +35,8 @@ func TestPatchedDecidesOnceAtTheFrontier(t *testing.T) {
 		"old completed":    {[]protocol.JournalEntry{entry(1, "old", "run", "completed", 1, `"old"`)}, "false", `"old"`},
 		"recorded true":    {[]protocol.JournalEntry{patchedEntry(1, "v2", "true")}, "", `"new"`},
 		"recorded false":   {[]protocol.JournalEntry{entry(1, "old", "run", "completed", 1, `"old"`), patchedEntry(2, "v2", "false")}, "", `"old"`},
+		"another retired":  {[]protocol.JournalEntry{patchedEntry(1, "v1", "true")}, "true", `"new"`},
+		"retired, old ran": {[]protocol.JournalEntry{patchedEntry(1, "v1", "true"), entry(2, "old", "run", "completed", 1, `"old"`)}, "false", `"old"`},
 		"true, then moved": {[]protocol.JournalEntry{patchedEntry(1, "v2", "true"), entry(2, "new", "run", "completed", 1, `"new"`)}, "", `"new"`},
 	} {
 		for _, version := range []string{"1.0", "1.1", "1.2"} {
@@ -102,12 +104,27 @@ func TestPatchedWhileCancelling(t *testing.T) {
 	}
 }
 
-func TestPatchedIsntDecidedInAStepInvocation(t *testing.T) {
-	inv := invocation("patched", nil, entry(1, "new", "run", "running", 0, ""))
-	inv.Kind, inv.TargetStepID = protocol.InvocationStep, protocol.StepID("new", 0)
+// A step invocation answers without recording, so a step that older code planned still runs.
+func TestPatchedInAStepInvocationRecordsNothing(t *testing.T) {
+	inv := invocation("patched", nil, entry(1, "old", "run", "running", 0, ""))
+	inv.Kind, inv.TargetStepID = protocol.InvocationStep, protocol.StepID("old", 0)
 	io := &fakeIO{}
-	if cmds := run(t, patchedWF(), inv, io); len(cmds) != 0 || len(io.checkpoints) != 0 {
+	cmds := run(t, patchedWF(), inv, io)
+	if len(io.checkpoints) != 1 || show(types(io.checkpoints[0])) != `["stepStarted"]` || show(types(cmds)) != `["stepCompleted"]` || cmds[0].Name != "old" {
 		t.Fatalf("checkpoints %s commands %s", show(io.checkpoints), show(cmds))
+	}
+
+	// A target that's already pending runs without waiting for the answer.
+	asked := false
+	wf := New("beside", func(ctx Context, _ none) (none, error) {
+		return nil, Parallel(ctx,
+			func(c Context) error { _, err := step(c, "a", 1); return err },
+			func(c Context) error { asked = Patched(c, "v2"); return nil })
+	})
+	inv = invocation("beside", nil, entry(1, "a", "run", "running", 0, ""))
+	inv.Kind, inv.TargetStepID = protocol.InvocationStep, protocol.StepID("a", 0)
+	if cmds := run(t, wf, inv, &fakeIO{}); show(types(cmds)) != `["stepCompleted"]` || asked {
+		t.Fatalf("asked %v, commands %s", asked, show(cmds))
 	}
 }
 

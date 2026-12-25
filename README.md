@@ -11,8 +11,8 @@ The SDK uses only the Go standard library.
 go get github.com/ezgamehost/workflows-sdk-go
 ```
 
-**Status:** in development. Verified against workflows-stack: the conformance harness at `f17c3ef`
-(71 scenarios, push and pull) and the end-to-end suite at `f717543` (14 checks, phase 1 and
+**Status:** in development. Verified against workflows-stack: the conformance harness at `17faa9e`
+(74 scenarios, push and pull) and the end-to-end suite at `f717543` (14 checks, phase 1 and
 phase 2); see [Verification](#verification).
 
 ## Quick start
@@ -352,7 +352,7 @@ run, err := c.Start(ctx, appID, "investigate", alert, workflows.StartOptions{
 	Labels: map[string]string{"customer": "acme", "severity": "high"},
 })
 page, err := c.ListRuns(ctx, workflows.ListRunsOptions{
-	Status: workflows.RunStatusRunning, Labels: map[string]string{"customer": "acme"},
+	Statuses: []string{workflows.RunStatusRunning}, Labels: map[string]string{"customer": "acme"},
 })
 n, err := c.CancelAll(ctx, workflows.CancelAllOptions{Labels: map[string]string{"customer": "acme"}})
 ```
@@ -361,7 +361,7 @@ n, err := c.CancelAll(ctx, workflows.CancelAllOptions{Labels: map[string]string{
   `^[A-Za-z0-9_.-]{1,64}$`; values are 1–256 bytes of UTF-8 without control characters.
 - Anyone who may list runs sees their labels: never put a secret in one.
 - `ListRuns` returns the runs that have every label given, newest first, a page at a time
-  (`NextCursor`). It also filters by `AppID` and `Workflow`.
+  (`NextCursor`). It also filters by `Statuses` (any of them), `AppID` and `Workflow`.
 - `CancelAll` cancels every running run with the labels (at least one is required; `AppID` and
   `Workflow` narrow it) and returns how many it cancelled. At the first error it stops, and returns
   the error with the number cancelled so far. The list of runs lags about a second, so a run

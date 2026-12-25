@@ -646,10 +646,11 @@ func (x *executor) assign(pending []*call) {
 }
 
 // unclaimed: the journal holds an entry no call has registered. At the frontier, that means the
-// run went past this point on older code.
+// run went past this point on older code. Patched's own records don't count: a call may have been
+// deleted since.
 func (x *executor) unclaimed() bool {
 	for id := range x.journal {
-		if !x.claimed[id] {
+		if !x.claimed[id] && !strings.HasPrefix(id, patchedPrefix) {
 			return true
 		}
 	}
@@ -757,7 +758,19 @@ func (x *executor) loop(ctx context.Context) ([]protocol.Command, error) {
 			continue
 		}
 		if x.inv.Kind == protocol.InvocationStep {
-			return x.stepInvocation(ctx, pending)
+			target := firstOf(pending, func(p *call) bool { return p.kind == kindRun && p.stepID == x.inv.TargetStepID })
+			if target == nil {
+				// The target may be behind a Patched added since it was planned: answer, unrecorded.
+				if p := firstOf(pending, func(p *call) bool { return p.kind == kindPatched }); p != nil {
+					v, err := p.produce(x)
+					if err != nil {
+						return nil, err
+					}
+					x.resume(p, reply{out: v})
+					continue
+				}
+			}
+			return x.stepInvocation(ctx, target)
 		}
 		c := pending[0]
 		if x.inv.Cancel != nil && !x.cancelThrown && c.kind != kindPatched {
@@ -954,16 +967,9 @@ func (x *executor) sequential(c *call) (*call, int, []protocol.Command) {
 	return c, x.entryAttempt(c), nil
 }
 
-// stepInvocation runs exactly the target step, at its journal attempt + 1, and ends. It never
-// records values, plans or suspends.
-func (x *executor) stepInvocation(ctx context.Context, pending []*call) ([]protocol.Command, error) {
-	var target *call
-	for _, c := range pending {
-		if c.kind == kindRun && c.stepID == x.inv.TargetStepID {
-			target = c
-			break
-		}
-	}
+// stepInvocation runs exactly the target step (nil: the workflow didn't reach it), at its journal
+// attempt + 1, and ends. It never records values, plans or suspends.
+func (x *executor) stepInvocation(ctx context.Context, target *call) ([]protocol.Command, error) {
 	if target == nil || !x.timeLeftOK() {
 		return x.end(nil), nil
 	}

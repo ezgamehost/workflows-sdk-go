@@ -227,6 +227,9 @@ func UUID(ctx Context, name string) (string, error) {
 	return decodeInto[string](r.out)
 }
 
+// patchedPrefix starts the step ID and name of Patched's records.
+const patchedPrefix = "patched:"
+
 // Patched guards a change to a workflow's code: it answers true on the new path, and false for a
 // run that already went past this point on older code. The first call with an id
 // (^[A-Za-z0-9._-]{1,100}$) records the answer; replays and later calls with that id return it. It
@@ -240,7 +243,7 @@ func Patched(ctx Context, id string) bool {
 	if !protocol.ValidPatchID(id) {
 		panic(misuse{argumentError("a patch id matches ^[A-Za-z0-9._-]{1,100}$; got %q", id)})
 	}
-	stepID := "patched:" + id
+	stepID := patchedPrefix + id
 	r := b.call(&call{kind: kindPatched, name: stepID, explicit: stepID, produce: func(x *executor) (json.RawMessage, error) {
 		return jsonx.Marshal(!x.unclaimed())
 	}})
