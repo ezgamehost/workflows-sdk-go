@@ -141,6 +141,12 @@ func main() {
 	}
 	fmt.Println("ok   sync")
 
+	// Created first and checked last: the other checks run while it waits for its minute.
+	var sched *workflows.Schedule
+	if phase2 && only("schedule") {
+		sched = must(client.CreateSchedule(ctx, workflows.ScheduleSpec{AppID: push, Workflow: "e2e-scheduled", Name: "e2e", Cron: "* * * * *", TimeZone: "UTC"}))
+	}
+
 	r := until(start(push, "e2e-complete", nil, workflows.StartOptions{}).ID, terminal, time.Minute)
 	check(r.Status == "completed" && output[map[string]int](r.ID)["sum"] == 3, "e2e-complete completes", r)
 	fmt.Println("ok   completion")
@@ -239,8 +245,13 @@ func main() {
 		fmt.Println("ok   child workflow")
 	}
 
+	if only("pull") {
+		pr := until(start(pull, "e2e-pull", map[string]int{"x": 4}, workflows.StartOptions{}).ID, terminal, 90*time.Second)
+		check(pr.Status == "completed" && output[int](pr.ID) == 10, "a pull worker runs the workflow", pr)
+		fmt.Println("ok   pull worker")
+	}
+
 	if only("schedule") {
-		sched := must(client.CreateSchedule(ctx, workflows.ScheduleSpec{AppID: push, Workflow: "e2e-scheduled", Name: "e2e", Cron: "* * * * *", TimeZone: "UTC"}))
 		trig := until(must(client.TriggerSchedule(ctx, sched.ID, fmt.Sprintf("t-%d", time.Now().UnixNano()))).ID, terminal, time.Minute)
 		check(trig.Status == "completed", "a triggered schedule run completes", trig)
 		fired := waitState(func(s state) bool {
@@ -263,11 +274,6 @@ func main() {
 		fmt.Println("ok   schedule")
 	}
 
-	if only("pull") {
-		pr := until(start(pull, "e2e-pull", map[string]int{"x": 4}, workflows.StartOptions{}).ID, terminal, 90*time.Second)
-		check(pr.Status == "completed" && output[int](pr.ID) == 10, "a pull worker runs the workflow", pr)
-		fmt.Println("ok   pull worker")
-	}
 	if os.Getenv("E2E_ONLY") != "" {
 		fmt.Println("PASSED (only " + os.Getenv("E2E_ONLY") + ")")
 		return
